@@ -5,7 +5,7 @@ const path = require('path');
 const REGION = 'https://production-sfo.browserless.io';
 const PROXY_PARAMS = '&proxy=residential&proxyCountry=lk';
 const SITE_URL = 'https://meteo.gov.lk/observations/observation-report';
-const FALLBACK_PDF_URL = 'https://meteo.gov.lk/pdfs/twentyfour_pdf.pdf'; // used if the link isn't found on the page
+const FALLBACK_PDF_URL = 'https://meteo.gov.lk/api/observation-reports/6b1a11fbb1996f9a4ad34fba/file?inline=1'; // used if the link isn't found on the page
 const GOTO_TIMEOUT_MS = 60000;
 const ATTEMPTS = 2;
 const RETRY_WAIT_MS = 15000;
