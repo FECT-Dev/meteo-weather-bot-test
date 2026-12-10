@@ -20,15 +20,24 @@ const ENDPOINT = `${REGION}/stealth/bql?token=${TOKEN}${PROXY_PARAMS}`;
 const QUERY = `
 mutation Download($url: String!, $js: String!) {
   reject(type: [image, media, font, stylesheet]) { enabled }
-  goto(url: $url, waitUntil: load, timeout: ${GOTO_TIMEOUT_MS}) { status }
+  goto(url: $url, waitUntil: networkIdle, timeout: ${GOTO_TIMEOUT_MS}) { status }
   evaluate(content: $js, timeout: 60000) { value }
 }`;
 
 // Runs inside the page: finds the PDF link, downloads it, returns it as base64
 const PAGE_JS = `(async () => {
-  const link = [...document.querySelectorAll('a')]
-    .find(a => /24 Hour Weather Report/i.test(a.textContent));
-  const pdfUrl = link ? link.href : ${JSON.stringify(FALLBACK_PDF_URL)};
+  let link;
+  for (let i = 0; i < 30 && !link; i++) {
+    link = [...document.querySelectorAll('a[href]')]
+      .find(a => /24[ -]*(hour|hr)/i.test(a.textContent + ' ' + a.title + ' ' + a.href));
+    if (!link) await new Promise(r => setTimeout(r, 1000));
+  }
+  if (!link) {
+    const found = [...document.querySelectorAll('a, button')]
+      .map(e => e.textContent.trim().slice(0, 40) + ' -> ' + (e.href || 'button'));
+    return JSON.stringify({ ok: false, status: 'link not found', pdfUrl: location.href, found });
+  }
+  const pdfUrl = link.href;
   const res = await fetch(pdfUrl);
   if (!res.ok) return JSON.stringify({ ok: false, status: res.status, pdfUrl });
   const buf = new Uint8Array(await res.arrayBuffer());
@@ -59,6 +68,7 @@ async function downloadOnce() {
   if (!raw) throw new Error(`Empty result (goto status ${json.data?.goto?.status})`);
 
   const out = JSON.parse(raw);
+  if (out.found) console.log(out.found.join('\n'));   // new
   if (!out.ok) throw new Error(`PDF fetch failed: status ${out.status} for ${out.pdfUrl}`);
 
   const pdf = Buffer.from(out.b64, 'base64');
