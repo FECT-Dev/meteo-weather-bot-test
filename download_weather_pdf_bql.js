@@ -5,7 +5,7 @@ const path = require('path');
 const REGION = 'https://production-sfo.browserless.io';
 const PROXY_PARAMS = '&proxy=residential&proxyCountry=lk';
 const SITE_URL = 'https://meteo.gov.lk/observations/observation-report';
-const FALLBACK_PDF_URL = 'https://meteo.gov.lk/api/observation-reports/6b1a11fbb1996f9a4ad34fba/file?inline=1'; // used if the link isn't found on the page
+const LIST_PATH = '/api/observation-reports/public?limit=400';
 const GOTO_TIMEOUT_MS = 60000;
 const ATTEMPTS = 2;
 const RETRY_WAIT_MS = 15000;
@@ -24,28 +24,25 @@ mutation Download($url: String!, $js: String!) {
   evaluate(content: $js, timeout: 60000) { value }
 }`;
 
-// Runs inside the page: finds the PDF link, downloads it, returns it as base64
+// Runs inside the page: gets the report list, downloads the newest PDF as base64
 const PAGE_JS = `(async () => {
-  let link;
-  for (let i = 0; i < 30 && !link; i++) {
-    link = [...document.querySelectorAll('a[href]')]
-      .find(a => /24[ -]*(hour|hr)/i.test(a.textContent + ' ' + a.title + ' ' + a.href));
-    if (!link) await new Promise(r => setTimeout(r, 1000));
-  }
-  if (!link) {
-    const found = [...document.querySelectorAll('a, button')]
-      .map(e => e.textContent.trim().slice(0, 40) + ' -> ' + (e.href || 'button'));
-    return JSON.stringify({ ok: false, status: 'link not found', pdfUrl: location.href, found });
-  }
-  const pdfUrl = link.href;
+  const listRes = await fetch(${JSON.stringify(LIST_PATH)}, { cache: 'no-store' });
+  if (!listRes.ok) return JSON.stringify({ ok: false, status: listRes.status, pdfUrl: listRes.url });
+  const body = await listRes.json();
+  const list = Array.isArray(body) ? body : body.data;
+  if (!list || !list.length) return JSON.stringify({ ok: false, status: 'empty report list', pdfUrl: listRes.url });
+
+  const report = list.slice().sort((a, b) => b.date.localeCompare(a.date))[0];
+  const pdfUrl = location.origin + '/api/observation-reports/' + report._id + '/file';
   const res = await fetch(pdfUrl);
   if (!res.ok) return JSON.stringify({ ok: false, status: res.status, pdfUrl });
+
   const buf = new Uint8Array(await res.arrayBuffer());
   let bin = '';
   for (let i = 0; i < buf.length; i += 0x8000) {
     bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
   }
-  return JSON.stringify({ ok: true, pdfUrl, size: buf.length, b64: btoa(bin) });
+  return JSON.stringify({ ok: true, pdfUrl, date: report.date.slice(0, 10), b64: btoa(bin) });
 })()`;
 
 async function downloadOnce() {
@@ -68,23 +65,21 @@ async function downloadOnce() {
   if (!raw) throw new Error(`Empty result (goto status ${json.data?.goto?.status})`);
 
   const out = JSON.parse(raw);
-  if (out.found) console.log(out.found.join('\n'));   // new
   if (!out.ok) throw new Error(`PDF fetch failed: status ${out.status} for ${out.pdfUrl}`);
 
   const pdf = Buffer.from(out.b64, 'base64');
   if (pdf.subarray(0, 4).toString() !== '%PDF') throw new Error('Downloaded file is not a PDF');
-  console.log(`Downloaded ${pdf.length} bytes from ${out.pdfUrl}`);
-  return pdf;
+  console.log(`Downloaded ${pdf.length} bytes (report date ${out.date}) from ${out.pdfUrl}`);
+  return { pdf, date: out.date };
 }
 
 async function main() {
-  const today = new Date().toISOString().slice(0, 10);
-  const dst = path.join('reports', today, `weather-${today}.pdf`);
-
   let lastErr;
   for (let i = 1; i <= ATTEMPTS; i++) {
     try {
-      const pdf = await downloadOnce();
+      const { pdf, date } = await downloadOnce();
+      // Saved under the report's own date, so an old report is never labelled as today's
+      const dst = path.join('reports', date, `weather-${date}.pdf`);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
       fs.writeFileSync(dst, pdf);
       console.log(`PDF saved to: ${dst}`);
